@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project specific ignores
+*.db
+data/paysim_raw.csv
+models/*.pkl
+models/*.joblib
