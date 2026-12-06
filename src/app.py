@@ -275,3 +275,75 @@ with tab_sim:
                 st.caption(f"Connection detail: {exc}")
         else:
             st.info("Submit the form on the left to test real-time API scoring and queue ingestion.")
+
+# ---------------------------------------------------------------------------
+# TAB 3: Model Governance, Analytics & Practical Limitations
+# ---------------------------------------------------------------------------
+with tab_gov:
+    st.subheader("Risk Analytics & Model Governance")
+
+    if not alerts_df.empty:
+        c1, c2 = st.columns(2)
+        with c1:
+            type_summary = alerts_df.groupby("tx_type", as_index=False)["risk_score"].mean()
+            fig_type = px.bar(
+                type_summary,
+                x="tx_type",
+                y="risk_score",
+                title="Mean Risk Score by Transaction Channel",
+                labels={"tx_type": "Channel", "risk_score": "Mean Risk Score (0–100)"},
+                color="tx_type",
+            )
+            fig_type.update_layout(showlegend=False)
+            st.plotly_chart(fig_type, use_container_width=True)
+
+        with c2:
+            prio_summary = alerts_df.groupby("priority", as_index=False).size().rename(columns={"size": "count"})
+            fig_prio = px.bar(
+                prio_summary,
+                x="priority",
+                y="count",
+                title="Alert Volume by Priority Tier",
+                labels={"priority": "Priority Tier", "count": "Alert Count"},
+                color="priority",
+                color_discrete_map={"High": "#D9534F", "Medium": "#F0AD4E", "Low": "#5CB85C"},
+            )
+            fig_prio.update_layout(showlegend=False)
+            st.plotly_chart(fig_prio, use_container_width=True)
+    else:
+        st.info("No alert data available yet. Simulate transactions in the sidebar to populate risk charts.")
+
+    st.divider()
+    st.subheader("Model Card & Validation Metrics (Imbalanced Fraud Detection)")
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("Algorithm", "HistGradientBoosting")
+    g2.metric("Fraud Recall", "0.9825", help="Captures 98.25% of fraud cases to minimize financial loss.")
+    g3.metric("PR-AUC", "0.9297", help="Precision-Recall AUC under ~0.11% fraud class imbalance.")
+    g4.metric("Precision", "0.5642", help="Balanced with analyst triage to prevent false-positive customer lockouts.")
+
+    st.divider()
+    col_pol, col_lim = st.columns(2)
+
+    with col_pol:
+        st.subheader("Operational Routing Policy (SLA)")
+        st.markdown(
+            """
+            * **🟢 Low Risk (`Score < 40`):** `AUTO_APPROVED` — Zero customer friction for routine retail payments.
+            * **🟠 Medium / High Risk (`Score 40 – 84`):** `HOLD_FOR_TRIAGE` — Routed to analyst queue with plain-English risk drivers.
+            * **🔴 Critical Risk (`Score ≥ 85`):** `CRITICAL_HOLD_AND_ESCALATE` — Immediate temporary freeze & mandatory analyst note before disposition.
+            """
+        )
+
+    with col_lim:
+        st.subheader("Production Scaling & Known Limitations")
+        st.markdown(
+            """
+            * **Synthetic Dataset Gap:** PaySim lacks device fingerprints, IP/ASN reputation, geolocation, and rolling customer velocity features.
+            * **Concurrency & Storage:** SQLite fits local single-node demos; production banking requires PostgreSQL + Kafka/Redis event streaming.
+            * **Explainability & Concept Drift:** Static rule-based reason codes should evolve into live SHAP explanations alongside scheduled drift monitoring.
+            """
+        )
+
+if auto_refresh:
+    time.sleep(5)
+    st.rerun()
