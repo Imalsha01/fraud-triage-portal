@@ -252,4 +252,26 @@ with tab_sim:
                 "type": tx_type,
                 "amount": float(amount_val),
                 "nameOrig": "C8829104",
-                "oldbalanceOrg
+                "oldbalanceOrg": float(old_bal_org),
+                "newbalanceOrig": float(new_bal_org),
+                "nameDest": "C9910234",
+                "oldbalanceDest": float(old_bal_dest),
+                "newbalanceDest": float(new_bal_dest),
+            }
+            try:
+                resp = requests.post(f"{API_BASE_URL}/score", json=payload, timeout=5)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    st.success(f"Scored & Logged: `{data['tx_id']}` -> **{data['system_decision']}**")
+                    st.json(data)
+                else:
+                    st.error(f"API returned status {resp.status_code}: {resp.text}")
+            except requests.exceptions.RequestException as exc:
+                st.warning(
+                    "FastAPI server (`127.0.0.1:8000`) is not reachable right now. "
+                    "Start it in your terminal with `uvicorn --app-dir src api:app --reload --port 8000`, "
+                    "or use **Simulate Transactions** in the sidebar."
+                )
+                st.caption(f"Connection detail: {exc}")
+        else:
+            st.info("Submit the form on the left to test real-time API scoring and queue ingestion.")
