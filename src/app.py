@@ -1,5 +1,8 @@
 from pathlib import Path
+import time
 import pandas as pd
+import plotly.express as px
+import requests
 import streamlit as st
 
 from db import (
@@ -14,9 +17,10 @@ from score import load_fraud_model, score_transactions
 
 SAMPLE_PATH = Path("data/sample_transactions.csv")
 LOGO_PATH = Path("assets/header_mark.png")
+API_BASE_URL = "http://127.0.0.1:8000"
 
 st.set_page_config(
-    page_title="PaySim Transaction Triage Console",
+    page_title="Banking Transaction Anomaly & Fraud Triage Console",
     layout="wide",
 )
 
@@ -54,6 +58,15 @@ def ingest_sample_batch(batch_size: int = 25) -> int:
     return len(scored)
 
 
+def priority_badge(priority: str) -> str:
+    p = str(priority).lower()
+    if p == "high":
+        return "🔴 **HIGH PRIORITY**"
+    if p == "medium":
+        return "🟠 **MEDIUM PRIORITY**"
+    return "🟢 **LOW PRIORITY**"
+
+
 # Header with optional custom image
 h_left, h_right = st.columns([0.08, 0.92])
 with h_left:
@@ -61,19 +74,20 @@ with h_left:
         st.image(str(LOGO_PATH), use_container_width=True)
 with h_right:
     st.title("Transaction Anomaly & Fraud Triage Console")
-    st.write(
-        "Review flagged PaySim transactions, inspect risk drivers, and log analyst decisions "
-        "with a persistent SQLite audit trail."
+    st.caption(
+        "Human-in-the-loop banking fraud operations workspace — real-time FastAPI risk scoring, "
+        "explainable reason codes, compliance note enforcement, and SQLite audit logging."
     )
 
 # Sidebar controls
 with st.sidebar:
-    st.header("Controls")
+    st.header("Operations Controls")
     batch_size = st.slider("Batch size to simulate", 10, 100, 25, step=5)
     if st.button("Simulate Transactions", type="primary", use_container_width=True):
         added = ingest_sample_batch(batch_size)
         if added:
             st.success(f"Added {added} scored transactions.")
+            st.rerun()
 
     st.divider()
     min_score = st.slider("Min risk score", 0.0, 100.0, 0.0, step=1.0)
@@ -83,74 +97,159 @@ with st.sidebar:
     )
     analyst_id = st.text_input("Reviewer ID", value="analyst_01")
 
+    st.divider()
+    auto_refresh = st.toggle("Live Auto-Refresh (5s)", value=False)
+    if st.button("Refresh Now", use_container_width=True):
+        st.rerun()
+
 alerts_df = fetch_alerts(status_filter=status_filter, db_path=DB_PATH)
 if not alerts_df.empty:
     alerts_df = alerts_df[alerts_df["risk_score"] >= min_score]
 
-# Summary metrics
-m1, m2, m3, m4 = st.columns(4)
+# Top KPI summary bar
+m1, m2, m3, m4, m5 = st.columns(5)
 m1.metric("Alerts Shown", len(alerts_df))
-m2.metric("Open", int((alerts_df["status"] == "Open").sum()) if not alerts_df.empty else 0)
+m2.metric("Open Queue", int((alerts_df["status"] == "Open").sum()) if not alerts_df.empty else 0)
 m3.metric("High Priority", int((alerts_df["priority"] == "High").sum()) if not alerts_df.empty else 0)
-m4.metric("Mean Risk Score", f"{alerts_df['risk_score'].mean():.2f}" if not alerts_df.empty else "0.00")
+m4.metric("Blocked", int((alerts_df["status"] == "Blocked").sum()) if not alerts_df.empty else 0)
+m5.metric("Mean Risk Score", f"{alerts_df['risk_score'].mean():.2f}" if not alerts_df.empty else "0.00")
 
-# Simple chart by transaction type
-if not alerts_df.empty:
-    st.subheader("Average Risk Score by Transaction Type")
-    type_summary = alerts_df.groupby("tx_type", as_index=False)["risk_score"].mean()
-    st.bar_chart(type_summary.set_index("tx_type"))
+tab_queue, tab_sim, tab_gov = st.tabs([
+    "🚨 Live Triage Queue",
+    "📱 Live API Simulator",
+    "📊 Model Governance & Limitations",
+])
 
-# Queue + Review panel
-q_col, d_col = st.columns([1.65, 1.0])
+# ---------------------------------------------------------------------------
+# TAB 1: Analyst Triage Queue + Case Review + Audit Log
+# ---------------------------------------------------------------------------
+with tab_queue:
+    q_col, d_col = st.columns([1.65, 1.0])
 
-with q_col:
-    st.subheader("Alert Queue")
-    if alerts_df.empty:
-        st.info("No transactions to show. Use **Simulate Transactions** on the left to load sample data.")
+    with q_col:
+        st.subheader("Alert Queue")
+        if alerts_df.empty:
+            st.info("No transactions match the current filter. Use **Simulate Transactions** or **Live API Simulator**.")
+        else:
+            display_cols = [
+                "alert_id",
+                "tx_id",
+                "tx_type",
+                "amount",
+                "risk_score",
+                "priority",
+                "status",
+                "reason_codes",
+            ]
+            available_cols = [c for c in display_cols if c in alerts_df.columns]
+            st.dataframe(alerts_df[available_cols], use_container_width=True, hide_index=True)
+
+    with d_col:
+        st.subheader("Case Review & Decision")
+        if alerts_df.empty:
+            st.caption("Select an alert once rows appear in the queue.")
+        else:
+            chosen_id = st.selectbox("Alert ID", alerts_df["alert_id"].tolist())
+            row = alerts_df[alerts_df["alert_id"] == chosen_id].iloc[0]
+
+            st.markdown(priority_badge(row["priority"]))
+            st.markdown(f"**Tx ID:** `{row['tx_id']}`  |  **Channel:** `{row['tx_type']}`")
+            st.markdown(f"**Amount:** `{row['amount']:,.2f}`  |  **Status:** `{row['status']}`")
+
+            score_val = float(row["risk_score"])
+            st.progress(min(max(score_val / 100.0, 0.0), 1.0), text=f"Risk Score: {score_val:.2f} / 100")
+
+            if "oldbalance_org" in row and pd.notna(row["oldbalance_org"]) and float(row["oldbalance_org"]) > 0:
+                drain_pct = min(max((float(row["amount"]) / float(row["oldbalance_org"])) * 100.0, 0.0), 100.0)
+                st.caption(f"Estimated Origin Balance Drain Ratio: **{drain_pct:.1f}%**")
+
+            st.markdown("**Explainable Risk Drivers:**")
+            st.warning(str(row["reason_codes"]))
+
+            note_text = st.text_input(
+                "Analyst Note (Required for Block / Escalate)",
+                placeholder="e.g. Confirmed account drain attempt; placed hold & called customer",
+            )
+
+            c_app, c_blk, c_esc = st.columns(3)
+            if c_app.button("Approve", use_container_width=True):
+                record_analyst_action(
+                    int(chosen_id),
+                    "Approved",
+                    analyst_name=analyst_id,
+                    notes=note_text.strip() or "Approved after analyst review",
+                    db_path=DB_PATH,
+                )
+                st.rerun()
+
+            if c_blk.button("Block", type="primary", use_container_width=True):
+                if not note_text.strip():
+                    st.error("Compliance rule: Please enter an analyst note before blocking a transaction.")
+                else:
+                    record_analyst_action(
+                        int(chosen_id),
+                        "Blocked",
+                        analyst_name=analyst_id,
+                        notes=note_text.strip(),
+                        db_path=DB_PATH,
+                    )
+                    st.rerun()
+
+            if c_esc.button("Escalate", use_container_width=True):
+                if not note_text.strip():
+                    st.error("Compliance rule: Please enter a reason before escalating to senior risk/FIU.")
+                else:
+                    record_analyst_action(
+                        int(chosen_id),
+                        "Escalated",
+                        analyst_name=analyst_id,
+                        notes=note_text.strip(),
+                        db_path=DB_PATH,
+                    )
+                    st.rerun()
+
+    st.divider()
+    st.subheader("Regulatory & Operational Audit Log")
+    audit_df = fetch_audit_log(db_path=DB_PATH)
+    if audit_df.empty:
+        st.caption("No analyst decisions logged yet.")
     else:
-        display_cols = [
-            "alert_id",
-            "tx_id",
-            "tx_type",
-            "amount",
-            "risk_score",
-            "priority",
-            "status",
-            "reason_codes",
-        ]
-        st.dataframe(alerts_df[display_cols], use_container_width=True, hide_index=True)
+        st.dataframe(audit_df, use_container_width=True, hide_index=True)
 
-with d_col:
-    st.subheader("Case Review")
-    if alerts_df.empty:
-        st.caption("Select an alert once rows appear in the queue.")
-    else:
-        chosen_id = st.selectbox("Alert ID", alerts_df["alert_id"].tolist())
-        row = alerts_df[alerts_df["alert_id"] == chosen_id].iloc[0]
+# ---------------------------------------------------------------------------
+# TAB 2: Live Mobile Banking Simulator (Calls FastAPI POST /score)
+# ---------------------------------------------------------------------------
+with tab_sim:
+    st.subheader("Simulate Real-Time Core / Mobile Banking Transaction (`POST /score`)")
+    st.caption(
+        "Send a live transaction payload to the FastAPI scoring service and inspect how it is scored, "
+        "routed, and persisted into the triage database."
+    )
 
-        st.markdown(f"**Tx:** `{row['tx_id']}` ({row['tx_type']})")
-        st.markdown(f"**Amount:** `{row['amount']:,.2f}`")
-        st.markdown(f"**Risk Score:** `{row['risk_score']:.2f}` — **{row['priority']}**")
-        st.markdown(f"**Status:** `{row['status']}`")
-        st.markdown(f"**Drivers:** {row['reason_codes']}")
+    col_form, col_res = st.columns([1.1, 1.0])
 
-        note_text = st.text_input("Analyst note", placeholder="e.g. Verified customer transfer")
+    with col_form:
+        with st.form("live_tx_form"):
+            tx_type = st.selectbox(
+                "Transaction Channel",
+                ["TRANSFER", "CASH_OUT", "PAYMENT", "CASH_IN", "DEBIT"],
+                index=0,
+            )
+            step_val = st.number_input("Simulation Hour (step)", min_value=1, value=14, step=1)
+            amount_val = st.number_input("Transaction Amount", min_value=1.0, value=450000.0, step=1000.0)
+            old_bal_org = st.number_input("Origin Old Balance", min_value=0.0, value=450000.0, step=1000.0)
+            new_bal_org = st.number_input("Origin New Balance", min_value=0.0, value=0.0, step=1000.0)
+            old_bal_dest = st.number_input("Destination Old Balance", min_value=0.0, value=0.0, step=1000.0)
+            new_bal_dest = st.number_input("Destination New Balance", min_value=0.0, value=450000.0, step=1000.0)
 
-        c_app, c_blk, c_esc = st.columns(3)
-        if c_app.button("Approve", use_container_width=True):
-            record_analyst_action(int(chosen_id), "Approved", analyst_name=analyst_id, notes=note_text, db_path=DB_PATH)
-            st.rerun()
-        if c_blk.button("Block", use_container_width=True):
-            record_analyst_action(int(chosen_id), "Blocked", analyst_name=analyst_id, notes=note_text, db_path=DB_PATH)
-            st.rerun()
-        if c_esc.button("Escalate", use_container_width=True):
-            record_analyst_action(int(chosen_id), "Escalated", analyst_name=analyst_id, notes=note_text, db_path=DB_PATH)
-            st.rerun()
+            submitted = st.form_submit_button("Send Live Transaction to API", type="primary", use_container_width=True)
 
-# Audit trail
-st.subheader("Audit Log")
-audit_df = fetch_audit_log(db_path=DB_PATH)
-if audit_df.empty:
-    st.caption("No decisions logged yet.")
-else:
-    st.dataframe(audit_df, use_container_width=True, hide_index=True)
+    with col_res:
+        st.markdown("**API Scoring Response**")
+        if submitted:
+            payload = {
+                "step": int(step_val),
+                "type": tx_type,
+                "amount": float(amount_val),
+                "nameOrig": "C8829104",
+                "oldbalanceOrg

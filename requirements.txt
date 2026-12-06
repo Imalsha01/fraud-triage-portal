@@ -8,3 +8,5 @@ seaborn
 pytest
 fastapi
 uvicorn
+requests
+plotly
