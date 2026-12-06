@@ -6,3 +6,5 @@ streamlit
 matplotlib
 seaborn
 pytest
+fastapi
+uvicorn
