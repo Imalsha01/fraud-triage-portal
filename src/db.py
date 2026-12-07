@@ -176,3 +176,40 @@ def fetch_audit_log(db_path: Path = DB_PATH) -> pd.DataFrame:
 if __name__ == "__main__":
     init_db()
     print(f"Database initialized successfully at {DB_PATH}")
+
+def send_customer_verification_prompt(
+    alert_id: int,
+    analyst_name: str = "analyst_01",
+    channel: str = "SMS / Push",
+    db_path: Path | str | None = None,
+) -> str:
+    """Marks an alert as Pending Customer Verification using the existing audit logger."""
+    notes = f"Sent simulated {channel} verification prompt to customer."
+    record_analyst_action(
+        alert_id=alert_id,
+        decision="Pending Customer Verification",
+        analyst_name=analyst_name,
+        notes=notes,
+        db_path=db_path,
+    )
+    return "Pending Customer Verification"
+
+
+def record_customer_verification_reply(
+    alert_id: int,
+    confirmed_by_customer: bool,
+    analyst_name: str = "analyst_01",
+    db_path: Path | str | None = None,
+) -> str:
+    """Applies customer YES/NO reply: YES -> Approved, NO -> Blocked (fraud/scam)."""
+    decision = "Approved" if confirmed_by_customer else "Blocked"
+    reply_label = "YES (Authorized by Customer)" if confirmed_by_customer else "NO (Denied / Scam Reported)"
+    notes = f"Simulated customer reply: {reply_label}."
+    record_analyst_action(
+        alert_id=alert_id,
+        decision=decision,
+        analyst_name=analyst_name,
+        notes=notes,
+        db_path=db_path,
+    )
+    return decision    

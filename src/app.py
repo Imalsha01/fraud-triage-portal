@@ -12,6 +12,8 @@ from db import (
     init_db,
     insert_transaction_and_alert,
     record_analyst_action,
+    record_customer_verification_reply,
+    send_customer_verification_prompt,
 )
 from score import load_fraud_model, score_transactions
 
@@ -76,7 +78,7 @@ with h_right:
     st.title("Transaction Anomaly & Fraud Triage Console")
     st.caption(
         "Human-in-the-loop banking fraud operations workspace — real-time FastAPI risk scoring, "
-        "explainable reason codes, compliance note enforcement, and SQLite audit logging."
+        "explainable reason codes, step-up customer verification, compliance note enforcement, and SQLite audit logging."
     )
 
 # Sidebar controls
@@ -93,7 +95,7 @@ with st.sidebar:
     min_score = st.slider("Min risk score", 0.0, 100.0, 0.0, step=1.0)
     status_filter = st.selectbox(
         "Status",
-        ["All", "Open", "Approved", "Blocked", "Escalated"],
+        ["All", "Open", "Pending Customer Verification", "Approved", "Blocked", "Escalated"],
     )
     analyst_id = st.text_input("Reviewer ID", value="analyst_01")
 
@@ -151,9 +153,10 @@ with tab_queue:
         else:
             chosen_id = st.selectbox("Alert ID", alerts_df["alert_id"].tolist())
             row = alerts_df[alerts_df["alert_id"] == chosen_id].iloc[0]
+            chosen_tx_id = str(row["tx_id"])
 
             st.markdown(priority_badge(row["priority"]))
-            st.markdown(f"**Tx ID:** `{row['tx_id']}`  |  **Channel:** `{row['tx_type']}`")
+            st.markdown(f"**Tx ID:** `{chosen_tx_id}`  |  **Channel:** `{row['tx_type']}`")
             st.markdown(f"**Amount:** `{row['amount']:,.2f}`  |  **Status:** `{row['status']}`")
 
             score_val = float(row["risk_score"])
@@ -165,6 +168,45 @@ with tab_queue:
 
             st.markdown("**Explainable Risk Drivers:**")
             st.warning(str(row["reason_codes"]))
+
+            with st.expander("📲 Simulated Customer Step-Up Verification (SMS / Push Check)", expanded=False):
+                st.caption(
+                    "Verify with the customer via registered SMS/Push before finalizing a block or approval."
+                )
+                st.info(
+                    f"Outgoing Prompt: *\"Did you authorize `{chosen_tx_id}` ({row['tx_type']} "
+                    f"of {float(row['amount']):,.2f})? Reply YES if authorized or NO if scam.\"*",
+                )
+
+                v1, v2, v3 = st.columns(3)
+                if v1.button("Send SMS/Push", key=f"ver_send_{chosen_id}", use_container_width=True):
+                    send_customer_verification_prompt(
+                        alert_id=int(chosen_id),
+                        analyst_name=analyst_id.strip() or "analyst_01",
+                        db_path=DB_PATH,
+                    )
+                    st.success("Marked as Pending Customer Verification & logged to audit trail.")
+                    st.rerun()
+
+                if v2.button("Reply: YES", key=f"ver_yes_{chosen_id}", use_container_width=True):
+                    record_customer_verification_reply(
+                        alert_id=int(chosen_id),
+                        confirmed_by_customer=True,
+                        analyst_name=analyst_id.strip() or "analyst_01",
+                        db_path=DB_PATH,
+                    )
+                    st.success("Customer confirmed YES -> Alert Approved & logged.")
+                    st.rerun()
+
+                if v3.button("Reply: NO (Scam)", key=f"ver_no_{chosen_id}", use_container_width=True):
+                    record_customer_verification_reply(
+                        alert_id=int(chosen_id),
+                        confirmed_by_customer=False,
+                        analyst_name=analyst_id.strip() or "analyst_01",
+                        db_path=DB_PATH,
+                    )
+                    st.warning("Customer denied (NO) -> Alert Blocked & logged.")
+                    st.rerun()
 
             note_text = st.text_input(
                 "Analyst Note (Required for Block / Escalate)",
@@ -328,9 +370,9 @@ with tab_gov:
         st.subheader("Operational Routing Policy (SLA)")
         st.markdown(
             """
-            * **🟢 Low Risk (`Score < 40`):** `AUTO_APPROVED` — Zero customer friction for routine retail payments.
-            * **🟠 Medium / High Risk (`Score 40 – 84`):** `HOLD_FOR_TRIAGE` — Routed to analyst queue with plain-English risk drivers.
-            * **🔴 Critical Risk (`Score ≥ 85`):** `CRITICAL_HOLD_AND_ESCALATE` — Immediate temporary freeze & mandatory analyst note before disposition.
+- **🟢 Low Risk (`Score < 40`):** `AUTO_APPROVED` — Zero customer friction for routine retail payments.
+- **🟠 Medium / High Risk (`Score 40 – 84`):** `HOLD_FOR_TRIAGE` — Routed to analyst queue with plain-English risk drivers.
+- **🔴 Critical Risk (`Score ≥ 85`):** `CRITICAL_HOLD_AND_ESCALATE` — Immediate temporary freeze & mandatory analyst note before disposition.
             """
         )
 
@@ -338,9 +380,9 @@ with tab_gov:
         st.subheader("Production Scaling & Known Limitations")
         st.markdown(
             """
-            * **Synthetic Dataset Gap:** PaySim lacks device fingerprints, IP/ASN reputation, geolocation, and rolling customer velocity features.
-            * **Concurrency & Storage:** SQLite fits local single-node demos; production banking requires PostgreSQL + Kafka/Redis event streaming.
-            * **Explainability & Concept Drift:** Static rule-based reason codes should evolve into live SHAP explanations alongside scheduled drift monitoring.
+- **Synthetic Dataset Gap:** PaySim lacks device fingerprints, IP/ASN reputation, geolocation, and rolling customer velocity features.
+- **Concurrency & Storage:** SQLite fits local single-node demos; production banking requires PostgreSQL + Kafka/Redis event streaming.
+- **Explainability & Concept Drift:** Static rule-based reason codes should evolve into live SHAP explanations alongside scheduled drift monitoring.
             """
         )
 
